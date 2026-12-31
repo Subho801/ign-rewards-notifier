@@ -17,13 +17,7 @@ WEBHOOK = os.getenv("DISCORD_WEBHOOK")
 
 DB_FILE = "posted_rewards.json"
 
-HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/138.0.0.0 Safari/537.36"
-    )
-}
+DRY_RUN = os.getenv("DRY_RUN") == "1"
 
 # Replace these with your own images
 AUTHOR_ICON = "https://file.garden/afbSsuts32dZ5wSl/images%20(3).png"
@@ -40,11 +34,8 @@ def load_posted():
     if not os.path.exists(DB_FILE):
         return []
 
-    try:
-        with open(DB_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return []
+    with open(DB_FILE, encoding="utf-8") as f:
+        return json.load(f)
 
 
 def save_posted(data):
@@ -157,34 +148,37 @@ def send_discord(title, image, end_date, availability):
             timeout=30
         )
 
-        if response.status_code not in (200, 204):
-            print(
-                f"Discord webhook failed "
-                f"({response.status_code})"
-            )
-            print(response.text)
+    except requests.RequestException:
+        raise RuntimeError("Discord delivery failed") from None
+    if response.status_code not in (200, 204):
+        raise RuntimeError(f"Discord returned HTTP {response.status_code}")
 
-    except Exception as e:
-        print("Discord Error:", e)
 
-    # ==========================
-# Main
-# ==========================
+def load_cards():
+    from playwright.sync_api import sync_playwright, TimeoutError as BrowserTimeout
 
-print("Downloading IGN Rewards...")
+    selector = '[data-cy="rewardCard"]'
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(channel="chrome", headless=True)
+        try:
+            page = browser.new_page(locale="en-US")
+            response = page.goto(URL, wait_until="domcontentloaded", timeout=45000)
+            print("IGN navigation status:", response.status if response else "unknown")
+            try:
+                page.locator(selector + ' [data-cy="cardTitle"]').first.wait_for(
+                    state="attached", timeout=20000
+                )
+            except BrowserTimeout:
+                raise RuntimeError(
+                    f"No reward titles on IGN page {page.title()!r}. Check access and selectors."
+                ) from None
+            return BeautifulSoup(page.content(), "lxml").select(selector)
+        finally:
+            browser.close()
 
-response = requests.get(
-    URL,
-    headers=HEADERS,
-    timeout=30
-)
 
-response.raise_for_status()
-
-soup = BeautifulSoup(response.text, "lxml")
-
-cards = soup.select('[data-cy="rewardCard"]')
-
+print("Loading IGN Rewards in Chrome...")
+cards = load_cards()
 print(f"Found {len(cards)} rewards")
 
 posted = load_posted()
@@ -226,17 +220,15 @@ for card in cards:
 
     print(f"NEW: {reward}")
 
-    send_discord(
-        reward,
-        image_url,
-        end,
-        region
-    )
+    if not DRY_RUN:
+        send_discord(reward, image_url, end, region)
 
     posted.append(reward)
 
     new_count += 1
 
-save_posted(posted)
-
-print(f"\nPosted {new_count} new reward(s).")
+if DRY_RUN:
+    print(f"Preview: {new_count} new reward(s). No messages sent or history changed.")
+elif new_count:
+    save_posted(posted)
+    print(f"Posted {new_count} new reward(s).")
