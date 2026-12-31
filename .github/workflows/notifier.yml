@@ -2,6 +2,11 @@ name: IGN Rewards Notifier
 
 on:
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview rewards without posting to Discord or changing history'
+        type: boolean
+        default: true
 
   schedule:
     - cron: "*/30 * * * *"
@@ -11,7 +16,7 @@ permissions:
 
 concurrency:
   group: ign-rewards
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   notify:
@@ -21,10 +26,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.12"
           cache: "pip"
@@ -32,15 +37,17 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          pip install -r requirements.txt playwright
 
       - name: Run IGN Rewards notifier
         env:
-          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          DISCORD_WEBHOOK: ${{ !inputs.dry_run && secrets.DISCORD_WEBHOOK || '' }}
         run: |
           python ign_rewards.py
 
       - name: Commit updated database
+        if: ${{ !inputs.dry_run }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
